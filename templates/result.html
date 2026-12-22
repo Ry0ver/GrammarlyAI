@@ -34,8 +34,13 @@
     <p>Ошибок не найдено ✅</p>
   {% endif %}
 
-  <h2>Текст работы</h2>
+  <h2>Исходный текст</h2>
   <pre>{{ text }}</pre>
+
+  {% if result.corrected_text %}
+    <h2>Исправленный текст</h2>
+    <pre class="corrected">{{ result.corrected_text }}</pre>
+  {% endif %}
 
   <a href="/">← Назад</a>
 </body>

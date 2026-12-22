@@ -1,5 +1,5 @@
 # GrammarlyAI — проверка домашних заданий по русскому языку
-# Flask + GigaChat
+# Flask + GigaChat + RAG (векторный поиск правил)
 
 import os
 import re
@@ -7,6 +7,9 @@ import json
 import uuid
 import requests
 import urllib3
+import chromadb
+from sentence_transformers import SentenceTransformer
+
 from flask import Flask, render_template, request
 from dotenv import load_dotenv
 
@@ -18,10 +21,24 @@ AUTH_KEY = os.getenv("GIGACHAT_AUTH_KEY")
 
 app = Flask(__name__)
 
+# --- RAG: загрузка модели и векторной базы ---
+embed_model = SentenceTransformer("cointegrated/rubert-tiny2")
+chroma_client = chromadb.PersistentClient(path="./rules_db")
+rules_collection = chroma_client.get_or_create_collection(name="russian_rules")
+
+
+def find_relevant_rules(text, k=3):
+    """Ищет k наиболее близких по смыслу правил в базе."""
+    query_emb = embed_model.encode(text).tolist()
+    results = rules_collection.query(
+        query_embeddings=[query_emb],
+        n_results=k,
+    )
+    return results["documents"][0]
+
 
 if not AUTH_KEY:
     print("!!! ВНИМАНИЕ: не задан GIGACHAT_AUTH_KEY в .env")
-    print("!!! Проверка работать не будет, пока не впишешь ключ")
 
 
 def keys_ok():
@@ -39,17 +56,33 @@ def get_token():
     }
     data = {"scope": "GIGACHAT_API_PERS"}
     r = requests.post(url, headers=headers, data=data, verify=False, timeout=30)
-    if r.status_code != 200:
-        print("Ответ GigaChat при ошибке токена:", r.status_code, r.text)
     r.raise_for_status()
     return r.json()["access_token"]
 
 
-def extract_json(answer):
-    """Пытается вытащить JSON из ответа модели, даже если он обёрнут в текст."""
-    clean = answer.strip()
-    clean = clean.replace("```json", "").replace("```", "").strip()
+def ask_gigachat(token, system_prompt, user_prompt):
+    """Универсальный запрос к GigaChat."""
+    url = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+    body = {
+        "model": "GigaChat-2-Max",
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.05,
+    }
+    r = requests.post(url, headers=headers, json=body, verify=False, timeout=60)
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"]
 
+
+def extract_json(answer):
+    """Пытается вытащить JSON из ответа модели."""
+    clean = answer.strip().replace("```json", "").replace("```", "").strip()
     try:
         return json.loads(clean)
     except json.JSONDecodeError:
@@ -62,134 +95,166 @@ def extract_json(answer):
             return json.loads(clean[start:end + 1])
         except json.JSONDecodeError:
             pass
-
     return None
 
 
-def parse_text_fallback(answer):
-    """Запасной вариант: парсим текстовый ответ модели вручную."""
-    errors = []
-
-    pattern = re.compile(r"«([^»]+)»\s*→\s*(?:правильно\s*)?«([^»]+)»")
-    for m in pattern.finditer(answer):
-        errors.append({
-            "word": m.group(1),
-            "correct": m.group(2),
-            "type": "ошибка",
-            "comment": "исправлено ИИ",
-        })
-
-    grade_match = re.search(r"[Оо]ценка[:\s]*([2-5])", answer)
-    grade = grade_match.group(1) if grade_match else "?"
-
-    return {
-        "errors": errors,
-        "grade": grade,
-        "summary": "Проверка выполнена (текстовый разбор)",
-    }
+BAD_COMMENTS = [
+    "неправильное написание",
+    "неверная буква",
+    "ошибочное написание",
+    "ошибка в слове",
+    "ошибка",
+    "нужно исправить",
+    "исправлено ии",
+]
 
 
-def normalize_result(result):
-    """Приводит ответ ИИ к единому виду: все поля на месте, комментарии не пустые."""
-    if not isinstance(result, dict):
-        return {"errors": [], "grade": "?", "summary": "Некорректный ответ ИИ"}
+def fix_comment(word, correct, comment, err_type):
+    """Защита от тупых комментариев: если ИИ написал отписку — заменяем на правило."""
+    c = comment.lower().strip()
+    w = word.lower()
+    corr = correct.lower()
+    t = err_type.lower()
+    is_bad = (not c) or any(bad in c for bad in BAD_COMMENTS)
+    if not is_bad:
+        return comment
 
-    errors = result.get("errors") or []
-    clean_errors = []
+    if "пунктуац" in t:
+        if "," in correct or "—" in correct or ":" in correct:
+            return "нужен знак препинания по правилам пунктуации"
+        return "пунктуационная ошибка"
+    if "не " in corr and not w.startswith("не "):
+        return "«не» с глаголами пишется раздельно"
+    if any(s in w for s in "чщ") and ("у" in corr or "ю" in w):
+        return "ЧУ-ЩУ пишется с буквой У"
+    if any(s in w for s in "жш"):
+        return "правописание после шипящих"
+    return "проверь написание по правилу или словарю"
 
+
+def normalize_errors(errors):
+    """Убирает дубли и чинит пустые/тупые комментарии."""
+    seen = set()
+    clean = []
     for e in errors:
         if not isinstance(e, dict):
             continue
-
-        word = e.get("word", "")
-        correct = e.get("correct", "")
-        err_type = e.get("type", "ошибка")
-        comment = (e.get("comment") or "").strip()
-
+        word = str(e.get("word", "")).strip()
+        correct = str(e.get("correct", "")).strip()
+        err_type = str(e.get("type", "ошибка")).strip()
+        comment = str(e.get("comment", "")).strip()
+        if not word or not correct:
+            continue
+        key = (word.lower(), correct.lower())
+        if key in seen:
+            continue
+        seen.add(key)
         if not comment:
-            if "орфограф" in err_type.lower():
-                comment = "орфографическая ошибка"
-            elif "пунктуац" in err_type.lower():
-                comment = "пунктуационная ошибка"
-            elif "граммат" in err_type.lower():
-                comment = "грамматическая ошибка"
-            else:
-                comment = "нужно исправить"
-
-        clean_errors.append({
+            comment = fix_comment(word, correct, "", err_type)
+        else:
+            comment = fix_comment(word, correct, comment, err_type)
+        clean.append({
             "word": word,
             "correct": correct,
             "type": err_type,
             "comment": comment,
         })
+    return clean
 
+
+def check_spelling(token, text):
+    """Первый запрос: орфография и грамматика с опорой на найденные правила."""
+    relevant_rules = find_relevant_rules(text)
+    rules_block = "\n".join(f"- {r}" for r in relevant_rules)
+
+    system_prompt = (
+        "Ты строгий учитель русского языка. Проверь орфографию и грамматику текста.\n"
+        "ОБЯЗАТЕЛЬНО опирайся на эти правила:\n"
+        f"{rules_block}\n\n"
+        "ПРАВИЛА ОТВЕТА:\n"
+        "1. Исправляй слова по смыслу предложения.\n"
+        "2. Пунктуацию НЕ проверяй на этом шаге, только слова.\n"
+        "3. Для КАЖДОЙ ошибки заполни: word, correct, type, comment.\n"
+        "4. type: строго 'орфография' или 'грамматика'.\n"
+        "5. comment: конкретное школьное правило (2–6 слов). ЗАПРЕЩЕНЫ общие фразы.\n"
+        "6. grade: строка от '2' до '5'.\n"
+        "7. corrected_text: весь текст с исправленными словами, но без добавленных запятых.\n"
+        "Ответ — ТОЛЬКО валидный JSON без markdown:\n"
+        '{"errors": [{"word": "...", "correct": "...", "type": "...", "comment": "..."}], '
+        '"grade": "2", "summary": "...", "corrected_text": "..."}'
+    )
+    answer = ask_gigachat(token, system_prompt, "Текст ученика:\n" + text)
+    data = extract_json(answer) or {}
     return {
-        "errors": clean_errors,
-        "grade": str(result.get("grade", "?")),
-        "summary": result.get("summary", "") or "Проверка выполнена",
+        "errors": data.get("errors", []),
+        "grade": data.get("grade", "?"),
+        "summary": data.get("summary", "Не удалось разобрать ответ ИИ"),
+        "corrected_text": data.get("corrected_text", ""),
+    }
+
+
+def check_punctuation(token, text):
+    """Второй запрос: только пунктуация по уже исправленному тексту."""
+    relevant_rules = find_relevant_rules(text, k=2)
+    rules_block = "\n".join(f"- {r}" for r in relevant_rules)
+
+    system_prompt = (
+        "Ты учитель русского языка. Проверь ТОЛЬКО пунктуацию в тексте.\n"
+        "Текст уже проверен на орфографию, слова в нём правильные.\n"
+        "ОБЯЗАТЕЛЬНО опирайся на эти правила:\n"
+        f"{rules_block}\n\n"
+        "Найди, где не хватает запятых или других знаков.\n"
+        "Для каждой ошибки заполни: word, correct, type ('пунктуация'), comment.\n"
+        "ЗАПРЕЩЕНЫ отписки: 'ошибка', 'нужно исправить'.\n"
+        "Также верни final_text — весь текст с правильными словами И знаками.\n"
+        "Ответ — ТОЛЬКО валидный JSON:\n"
+        '{"errors": [{"word": "...", "correct": "...", "type": "пунктуация", "comment": "..."}], '
+        '"final_text": "..."}'
+    )
+    answer = ask_gigachat(token, system_prompt, "Текст ученика:\n" + text)
+    data = extract_json(answer) or {}
+    return {
+        "errors": data.get("errors", []),
+        "final_text": data.get("final_text", ""),
+    }
+
+
+def parse_text_fallback(answer):
+    """Запасной вариант, если JSON вообще не пришёл."""
+    errors = []
+    pattern = re.compile(r"«([^»]+)»\s*→\s*(?:правильно\s*)?«([^»]+)»")
+    for m in pattern.finditer(answer):
+        errors.append({
+            "word": m.group(1),
+            "correct": m.group(2),
+            "type": "орфография",
+            "comment": "проверь по правилу",
+        })
+    grade_match = re.search(r"[Оо]ценка[:\s]*([2-5])", answer)
+    grade = grade_match.group(1) if grade_match else "?"
+    return {
+        "errors": errors,
+        "grade": grade,
+        "summary": "Проверка выполнена (текстовый разбор)",
+        "corrected_text": "",
     }
 
 
 def check_text(text):
-    """Отправляет текст в GigaChat и возвращает разобранный результат."""
-
+    """Два запроса к GigaChat: орфография -> пунктуация. Возвращает всё вместе."""
     token = get_token()
-    url = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
+    spelling = check_spelling(token, text)
+    corrected = spelling.get("corrected_text") or text
+    punct = check_punctuation(token, corrected)
+    all_errors = spelling.get("errors", []) + punct.get("errors", [])
+    clean_errors = normalize_errors(all_errors)
+    final_text = punct.get("final_text") or corrected
+    return {
+        "errors": clean_errors,
+        "grade": str(spelling.get("grade", "?")),
+        "summary": spelling.get("summary", "") or "Проверка выполнена",
+        "corrected_text": final_text,
     }
-
-    # Системная инструкция: правила, примеры и строгий формат
-    system_prompt = (
-        "Ты учитель русского языка. Проверяй работы учеников строго и по смыслу.\n\n"
-        "ПРАВИЛА ПРОВЕРКИ:\n"
-        "1. Не заменяй слова на другие по смыслу. Исправляй именно то, что хотел написать ученик "
-        "с учётом всего предложения. Например, 'низнау' в контексте 'бегу, не знаю' — это 'не знаю' "
-        "(слитное написание частицы 'не' с глаголом), а НЕ 'низко'.\n"
-        "2. Обязательно проверяй слитное и раздельное написание (например: 'не знаю' пишется раздельно).\n"
-        "3. Обязательно проверяй пунктуацию: даже если в тексте вообще нет знаков препинания, "
-        "ищи места, где должны стоять запятые (повторяющиеся слова, обращения, союзные слова 'чего', 'что', 'который', сложные предложения).\n"
-        "4. Для КАЖДОЙ ошибки заполняй все 4 поля: word, correct, type, comment.\n"
-        "5. type — строго одно из: орфография, пунктуация, грамматика.\n"
-        "6. comment — краткое объяснение (2–6 слов), почему так пишется/ставится знак.\n"
-        "7. grade — строка от '2' до '5'.\n\n"
-        "ОТВЕЧАЙ ТОЛЬКО ВАЛИДНЫМ JSON без markdown, без ```json и без текста вокруг.\n"
-        "Пример структуры ответа:\n"
-        "{\n"
-        '  "errors": [\n'
-        '    {"word": "карова", "correct": "корова", "type": "орфография", "comment": "словарное слово, безударная о"},\n'
-        '    {"word": "Я купил хлеб молоко", "correct": "Я купил хлеб, молоко", "type": "пунктуация", "comment": "запятая между однородными дополнениями"}\n'
-        "  ],\n"
-        '  "grade": "3",\n'
-        '  "summary": "Есть орфографические и пунктуационные ошибки"\n'
-        "}\n"
-        "Если ошибок правда нет — верни пустой массив errors."
-    )
-
-    body = {
-        "model": "GigaChat-2-Max",
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": "Проверь текст ученика:\n" + text},
-        ],
-        "temperature": 0.01,
-    }
-
-    r = requests.post(url, headers=headers, json=body, verify=False, timeout=60)
-    if r.status_code != 200:
-        print("Ошибка GigaChat:", r.status_code, r.text)
-        r.raise_for_status()
-
-    answer = r.json()["choices"][0]["message"]["content"]
-    print("СЫРОЙ ОТВЕТ МОДЕЛИ:", repr(answer[:500]))
-
-    result = extract_json(answer)
-    if result:
-        return normalize_result(result)
-
-    print("JSON не найден, парсим текст...")
-    return normalize_result(parse_text_fallback(answer))
 
 
 @app.route("/")
@@ -205,11 +270,9 @@ def check():
             error="Не задан GIGACHAT_AUTH_KEY. Проверь .env",
             keys_missing=True,
         )
-
     text = request.form.get("text", "").strip()
     if not text:
         return render_template("index.html", error="Введите текст работы", keys_missing=False)
-
     try:
         result = check_text(text)
     except Exception as e:
@@ -218,7 +281,6 @@ def check():
             error=f"Ошибка при обращении к GigaChat: {e}",
             keys_missing=False,
         )
-
     return render_template("result.html", text=text, result=result)
 
 
