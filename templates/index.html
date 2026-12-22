@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>GrammarlyAI</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <h1>GrammarlyAI</h1>
+  <p>Проверка домашних заданий по русскому языку</p>
+
+  {% if keys_missing %}
+    <div class="warning">
+      ⚠️ Не заданы ключи GigaChat.<br>
+      Создай файл <b>.env</b> в корне проекта и впиши:<br>
+      <code>GIGACHAT_CLIENT_ID=твой_client_id</code><br>
+      <code>GIGACHAT_CLIENT_SECRET=твой_client_secret</code>
+    </div>
+  {% endif %}
+
+  <form action="/check" method="post">
+    <textarea name="text" rows="10" placeholder="Вставь текст работы..."></textarea>
+    <br>
+    <button type="submit" {% if keys_missing %}disabled{% endif %}>Проверить</button>
+  </form>
+
+  {% if error %}
+    <p class="error">{{ error }}</p>
+  {% endif %}
+</body>
+</html>

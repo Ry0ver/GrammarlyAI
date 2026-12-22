@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Результат</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <h1>Результат проверки</h1>
+
+  <p><b>Оценка:</b> {{ result.grade }}</p>
+  <p>{{ result.summary }}</p>
+
+  <h2>Ошибки</h2>
+
+  {% if result.errors %}
+    <table>
+      <tr>
+        <th>Было</th>
+        <th>Надо</th>
+        <th>Тип</th>
+        <th>Комментарий</th>
+      </tr>
+      {% for e in result.errors %}
+      <tr>
+        <td>{{ e.word }}</td>
+        <td>{{ e.correct }}</td>
+        <td>{{ e.type }}</td>
+        <td>{{ e.comment }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  {% else %}
+    <p>Ошибок не найдено ✅</p>
+  {% endif %}
+
+  <h2>Текст работы</h2>
+  <pre>{{ text }}</pre>
+
+  <a href="/">← Назад</a>
+</body>
+</html>
