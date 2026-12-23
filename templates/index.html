@@ -13,15 +13,15 @@
     <div class="warning">
       ⚠️ Не заданы ключи GigaChat.<br>
       Создай файл <b>.env</b> в корне проекта и впиши:<br>
-      <code>GIGACHAT_CLIENT_ID=твой_client_id</code><br>
-      <code>GIGACHAT_CLIENT_SECRET=твой_client_secret</code>
+      <code>GIGACHAT_AUTH_KEY=твой_ключ_авторизации</code>
     </div>
   {% endif %}
 
   <form action="/check" method="post">
-    <textarea name="text" rows="10" placeholder="Вставь текст работы..."></textarea>
+    <textarea name="text" rows="10" maxlength="{{ max_length }}" placeholder="Вставь текст работы..." required>{{ text }}</textarea>
     <br>
-    <button type="submit" {% if keys_missing %}disabled{% endif %}>Проверить</button>
+    <button type="submit" {% if keys_missing %}disabled{% endif %}
+            onclick="if (this.form.checkValidity()) { this.textContent = 'Проверяю…'; }">Проверить</button>
   </form>
 
   {% if error %}

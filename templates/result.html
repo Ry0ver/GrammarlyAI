@@ -8,7 +8,7 @@
 <body>
   <h1>Результат проверки</h1>
 
-  <p><b>Оценка:</b> {{ result.grade }}</p>
+  <p><b>Оценка:</b> {{ result.grade }} <span class="rule">(ориентировочная, по нормам диктанта)</span></p>
   <p>{{ result.summary }}</p>
 
   <h2>Ошибки</h2>
@@ -26,7 +26,10 @@
         <td>{{ e.word }}</td>
         <td>{{ e.correct }}</td>
         <td>{{ e.type }}</td>
-        <td>{{ e.comment }}</td>
+        <td>
+          {{ e.comment }}
+          {% if e.rule and e.rule != e.comment %}<div class="rule">Правило: {{ e.rule }}</div>{% endif %}
+        </td>
       </tr>
       {% endfor %}
     </table>

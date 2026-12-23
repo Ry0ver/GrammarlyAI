@@ -67,3 +67,8 @@ body {
     padding: 12px;
     white-space: pre-wrap;
   }
+
+  .rule {
+    color: #718096;
+    font-size: 13px;
+  }
