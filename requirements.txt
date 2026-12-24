@@ -1,4 +1,16 @@
-flask
-requests
-python-dotenv
-pytest
+# Core dependencies
+flask==3.0.3
+requests==2.32.3
+python-dotenv==1.0.1
+
+# Streamlit web interface
+streamlit==1.39.0
+
+# GigaChat client
+# Install via: pip install gigachat[ssh]
+
+# Testing
+pytest==8.3.4
+
+# Image validation before sending to GigaChat
+Pillow==10.4.0
