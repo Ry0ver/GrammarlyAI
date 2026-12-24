@@ -54,8 +54,8 @@ def check():
     except CheckError as e:
         return page(str(e), text)
     except requests.RequestException:
-        app.logger.exception("Ошибка GigaChat")
-        return page("Не удалось связаться с GigaChat. Проверь ключ и интернет.", text)
+        app.logger.warning("Ошибка запроса GigaChat")
+        return page("Не удалось связаться с GigaChat. Проверь ключ, интернет и доверенные сертификаты.", text)
     return render_template("result.html", text=text, result=result)
 
 

@@ -8,14 +8,22 @@
 <body>
   <h1>Результат проверки</h1>
 
+  {% if result.grade is not none %}
   <p><b>Оценка:</b> {{ result.grade }} <span class="rule">(ориентировочная, по нормам диктанта)</span></p>
+  {% else %}
+  <p><b>Оценка не выставлена:</b> не удалось подтвердить все исправления.</p>
+  {% endif %}
   <p>{{ result.summary }}</p>
+  {% for warning in result.warnings %}
+    <div class="warning">{{ warning }}</div>
+  {% endfor %}
 
   <h2>Ошибки</h2>
 
   {% if result.errors %}
     <table>
       <tr>
+        <th>Место в исходном тексте</th>
         <th>Было</th>
         <th>Надо</th>
         <th>Тип</th>
@@ -23,18 +31,18 @@
       </tr>
       {% for e in result.errors %}
       <tr>
-        <td>{{ e.word }}</td>
+        <td>Строка {{ e.line }}, позиция {{ e.column }}</td>
+        <td>{{ e.word }}{% if e.source_fragment != e.word %}<div class="rule">Исходно: {{ e.source_fragment }}</div>{% endif %}</td>
         <td>{{ e.correct }}</td>
         <td>{{ e.type }}</td>
         <td>
           {{ e.comment }}
-          {% if e.rule and e.rule != e.comment %}<div class="rule">Правило: {{ e.rule }}</div>{% endif %}
         </td>
       </tr>
       {% endfor %}
     </table>
   {% else %}
-    <p>Ошибок не найдено ✅</p>
+    <p>{% if result.warnings %}Подтверждённых ошибок нет, проверь спорные слова.{% else %}По результатам проверок ошибок не найдено ✅{% endif %}</p>
   {% endif %}
 
   <h2>Исходный текст</h2>

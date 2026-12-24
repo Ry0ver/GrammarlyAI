@@ -1,21 +1,19 @@
 """Клиент GigaChat API."""
-import os
 import threading
 import time
 import uuid
 
 import requests
-import urllib3
 
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-CHAT_URL = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
+CHAT_URL = "https://api.giga.chat/v1/chat/completions"
 
 
 class GigaChat:
     def __init__(self, auth_key, model=None, ca_bundle=None):
         self.auth_key = auth_key
-        self.model = model or "GigaChat-2-Max"
-        # По умолчанию используем системное хранилище доверенных сертификатов.
+        self.model = model or "GigaChat-3-Ultra"
+        # По умолчанию requests проверяет TLS своим набором доверенных CA.
         # При необходимости можно явно указать путь к CA bundle.
         self.verify = ca_bundle or True
         self._token = None
@@ -40,10 +38,17 @@ class GigaChat:
                 timeout=30,
             )
             r.raise_for_status()
-            data = r.json()
-            self._token = data["access_token"]
-            expires_at = data.get("expires_at")  # миллисекунды
-            self._expires = expires_at / 1000 if expires_at else time.time() + 25 * 60
+            try:
+                data = r.json()
+                token = data["access_token"]
+                if not isinstance(token, str) or not token:
+                    raise ValueError("invalid token")
+                expires_at = data.get("expires_at")  # миллисекунды
+                expires = expires_at / 1000 if expires_at else time.time() + 25 * 60
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                raise requests.RequestException("Некорректный ответ авторизации GigaChat.") from error
+            self._token = token
+            self._expires = expires
             return self._token
 
     def ask(self, system_prompt, user_prompt):
@@ -67,4 +72,14 @@ class GigaChat:
             if r.status_code != 401 or attempt:
                 break
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"]
+        try:
+            choice = r.json()["choices"][0]
+            if choice.get("finish_reason") == "length":
+                # Проверка JSON повторит запрос, не выставляя оценку по обрезанному ответу.
+                return ""
+            content = choice["message"]["content"]
+            if not isinstance(content, str):
+                raise ValueError("invalid content")
+            return content
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+            raise requests.RequestException("Некорректный ответ GigaChat.") from error
